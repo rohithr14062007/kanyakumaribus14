@@ -1,16 +1,23 @@
+import csv
+import hashlib
+import io
 import math
-import socket
-from werkzeug.security import generate_password_hash, check_password_hash
-from functools import wraps
-import secrets
 import os
 import random
-from flask_cors import CORS
-from flask import Flask, jsonify, request, render_template, session, Response
+import secrets
+import socket
+import sqlite3
+from functools import wraps
+from urllib.parse import parse_qs, unquote, urlparse
 from dotenv import load_dotenv
+from flask import Flask, jsonify, request, render_template, session, Response
+from flask_cors import CORS
+from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
+from werkzeug.security import generate_password_hash, check_password_hash
+
 load_dotenv()
 
-# Force IPv4 connections (fixes Render/Supabase IPv6 unreachable issue)
+# Force IPv4 connections when available (fixes Render/Vercel IPv6 unreachable issue with poolers)
 _original_getaddrinfo = socket.getaddrinfo
 def _forced_ipv4_getaddrinfo(*args, **kwargs):
     responses = _original_getaddrinfo(*args, **kwargs)
@@ -25,50 +32,147 @@ try:
 except ImportError:
     HAS_PSYCOPG2 = False
 
+IS_VERCEL = bool(os.environ.get('VERCEL') or os.environ.get('VERCEL_ENV'))
+
+
+def _get_postgres_dsn():
+    """Return raw Postgres URI from Supabase, Vercel Postgres, or standard env vars."""
+    for key in (
+        'SUPABASE_DB_URL',
+        'POSTGRES_URL',
+        'DATABASE_URL',
+        'POSTGRES_PRISMA_URL',
+        'POSTGRES_URL_NON_POOLING',
+    ):
+        val = (os.environ.get(key) or '').strip()
+        if val:
+            return val
+    return ''
+
+
+def _derive_secret_key():
+    """Ensure Flask sessions and bearer tokens stay consistent across Vercel workers."""
+    explicit = (os.environ.get('SECRET_KEY') or '').strip()
+    if explicit:
+        return explicit
+    seed_material = (
+        (os.environ.get('SUPABASE_SECRET_KEY') or '').strip()
+        or (os.environ.get('SUPABASE_JWT_SECRET') or '').strip()
+        or _get_postgres_dsn()
+    )
+    if seed_material:
+        return hashlib.sha256(f"tnstc-session::{seed_material}".encode('utf-8')).hexdigest()
+    return secrets.token_hex(24)
+
+
 app = Flask(__name__)
-app.secret_key = os.environ.get('SECRET_KEY', secrets.token_hex(24))
+app.secret_key = _derive_secret_key()
+app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
+app.config['SESSION_COOKIE_HTTPONLY'] = True
+if IS_VERCEL:
+    app.config['SESSION_COOKIE_SECURE'] = True
 CORS(app)
+
+TOKEN_SERIALIZER = URLSafeTimedSerializer(app.secret_key, salt="tnstc-auth-v1")
+TOKEN_MAX_AGE_SECONDS = 60 * 60 * 24 * 7  # 7 days
+
+SQLITE_DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tnstc_local.db')
+_USE_SQLITE_FALLBACK = (not IS_VERCEL) and (os.environ.get('USE_LOCAL_SQLITE', '').strip().lower() in ('1', 'true', 'yes'))
+_LAST_DB_ERROR = None
+
+
+def _sqlite_dict_factory(cursor, row):
+    return {col[0]: row[idx] for idx, col in enumerate(cursor.description)}
+
+
+def _connect_sqlite():
+    con = sqlite3.connect(SQLITE_DB_PATH, timeout=10, check_same_thread=False)
+    con.row_factory = _sqlite_dict_factory
+    cur = con.cursor()
+    return con, cur, 'sqlite'
+
+
+def _connect_postgres():
+    """Connect to PostgreSQL using sanitized URL params or explicit host/user/password env vars."""
+    if not HAS_PSYCOPG2:
+        raise RuntimeError("psycopg2-binary package is required for Supabase PostgreSQL connection.")
+
+    raw_url = _get_postgres_dsn()
+    if raw_url:
+        parsed = urlparse(raw_url)
+        host = parsed.hostname
+        port = parsed.port or 5432
+        user = unquote(parsed.username) if parsed.username else 'postgres'
+        password = unquote(parsed.password) if parsed.password is not None else ''
+        dbname = (parsed.path or '/postgres').lstrip('/') or 'postgres'
+        q_ssl = (parse_qs(parsed.query).get('sslmode') or [None])[0]
+    else:
+        host = (os.environ.get('SUPABASE_HOST') or os.environ.get('POSTGRES_HOST') or os.environ.get('PGHOST') or '').strip()
+        user = (os.environ.get('SUPABASE_USER') or os.environ.get('POSTGRES_USER') or os.environ.get('PGUSER') or 'postgres').strip()
+        password = (os.environ.get('SUPABASE_PASSWORD') or os.environ.get('POSTGRES_PASSWORD') or os.environ.get('PGPASSWORD') or '').strip()
+        dbname = (os.environ.get('SUPABASE_DBNAME') or os.environ.get('POSTGRES_DATABASE') or os.environ.get('PGDATABASE') or 'postgres').strip()
+        port = int(os.environ.get('SUPABASE_PORT') or os.environ.get('POSTGRES_PORT') or os.environ.get('PGPORT') or 5432)
+        q_ssl = None
+
+    if not host or not password:
+        raise RuntimeError(
+            "PostgreSQL connection string missing. Set SUPABASE_DB_URL or POSTGRES_URL "
+            "(Supabase REST keys like SUPABASE_URL / SUPABASE_PUBLISHABLE_KEY / SUPABASE_SECRET_KEY "
+            "are HTTP API keys, not database connection credentials)."
+        )
+
+    sslmode = q_ssl if q_ssl in ('disable', 'allow', 'prefer', 'require', 'verify-ca', 'verify-full') else (
+        'disable' if host in ('localhost', '127.0.0.1') else 'require'
+    )
+    con = psycopg2.connect(
+        host=host,
+        user=user,
+        password=password,
+        dbname=dbname,
+        port=port,
+        sslmode=sslmode,
+        connect_timeout=10,
+        cursor_factory=psycopg2.extras.RealDictCursor,
+    )
+    cur = con.cursor()
+    return con, cur, 'postgres'
 
 
 def get_db():
     """
-    Connect exclusively to Supabase PostgreSQL database.
+    Connect to Supabase/PostgreSQL when configured/reachable.
+    Locally (non-Vercel), falls back to local SQLite if Postgres is unavailable.
     Returns (connection, cursor, db_type)
     """
-    supabase_url = os.environ.get('SUPABASE_DB_URL')
-    supabase_host = os.environ.get('SUPABASE_HOST')
-
-    if not HAS_PSYCOPG2:
-        raise RuntimeError("psycopg2 package is required for Supabase PostgreSQL connection.")
+    global _USE_SQLITE_FALLBACK, _LAST_DB_ERROR
+    if _USE_SQLITE_FALLBACK and not IS_VERCEL:
+        return _connect_sqlite()
 
     try:
-        if supabase_url:
-            con = psycopg2.connect(
-                supabase_url, connect_timeout=10, cursor_factory=psycopg2.extras.RealDictCursor)
-        else:
-            con = psycopg2.connect(
-                host=supabase_host or 'db.lprkgokvuxkzhtszpyhe.supabase.co',
-                user=os.environ.get('SUPABASE_USER', 'postgres'),
-                password=os.environ.get('SUPABASE_PASSWORD', 'busmobility@661'),
-                dbname=os.environ.get('SUPABASE_DBNAME', 'postgres'),
-                port=int(os.environ.get('SUPABASE_PORT', 5432)),
-                connect_timeout=10,
-                cursor_factory=psycopg2.extras.RealDictCursor
-            )
-        cur = con.cursor()
-        return con, cur, 'postgres'
+        con, cur, db_type = _connect_postgres()
+        _LAST_DB_ERROR = None
+        return con, cur, db_type
     except Exception as e:
+        _LAST_DB_ERROR = str(e)
         print(f"Supabase PostgreSQL Connection Error: {e}")
-        raise RuntimeError(f"Failed to connect to Supabase PostgreSQL database: {e}")
+        if IS_VERCEL:
+            raise RuntimeError(f"Failed to connect to Supabase PostgreSQL database: {e}")
+        print(f"Notice: Falling back to local SQLite database at {SQLITE_DB_PATH}")
+        _USE_SQLITE_FALLBACK = True
+        return _connect_sqlite()
 
 
 def execute_query(query_mysql, query_sqlite=None, params=(), fetchone=False, fetchall=False, commit=False):
     """
-    Unified query executor for Supabase PostgreSQL.
+    Unified query executor for Supabase PostgreSQL & local SQLite fallback.
     """
     con, cur, db_type = get_db()
     try:
-        cur.execute(query_mysql, params)
+        if db_type == 'sqlite':
+            query = query_sqlite if query_sqlite else query_mysql.replace('%s', '?')
+        else:
+            query = query_mysql
+        cur.execute(query, params)
         if commit:
             con.commit()
         if fetchone:
@@ -81,6 +185,13 @@ def execute_query(query_mysql, query_sqlite=None, params=(), fetchone=False, fet
             return cur.lastrowid
         except Exception:
             return None
+    except Exception:
+        if commit and con:
+            try:
+                con.rollback()
+            except Exception:
+                pass
+        raise
     finally:
         try:
             cur.close()
@@ -89,13 +200,34 @@ def execute_query(query_mysql, query_sqlite=None, params=(), fetchone=False, fet
             pass
 
 
+_DB_INITIALIZED = False
+
+
 def init_db():
     """
     Ensures required tables and columns exist on startup.
-    Creates default admin user if not present.
+    Creates default admin/conductor/passenger accounts & seed data if not present.
+    Fast-paths once schema & initial seed rows already exist.
     """
+    global _DB_INITIALIZED
+    if _DB_INITIALIZED:
+        return
     con, cur, db_type = get_db()
     try:
+        # Fast cold-start path: if core tables & data already exist, skip full DDL/ALTER pass
+        try:
+            cur.execute("SELECT COUNT(*) as c FROM route")
+            r_cnt = (cur.fetchone() or {}).get("c", 0)
+            cur.execute("SELECT COUNT(*) as c FROM bus_stop")
+            s_cnt = (cur.fetchone() or {}).get("c", 0)
+            cur.execute("SELECT COUNT(*) as c FROM admin_user")
+            a_cnt = (cur.fetchone() or {}).get("c", 0)
+            if r_cnt >= 40 and s_cnt >= 50 and a_cnt >= 1:
+                _DB_INITIALIZED = True
+                return
+        except Exception:
+            if db_type == 'postgres':
+                con.rollback()
         if db_type == 'sqlite':
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS admin_user (
@@ -202,6 +334,7 @@ def init_db():
                     bus_number TEXT,
                     category TEXT,
                     comments TEXT,
+                    status TEXT DEFAULT 'Pending',
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
             """)
@@ -294,7 +427,8 @@ def init_db():
                 ("route", "est_time_mins", "INTEGER DEFAULT 30"),
                 ("route", "status", "TEXT DEFAULT 'Active'"),
                 ("bus", "is_accessible", "INTEGER DEFAULT 0"),
-                ("bus_stop", "is_accessible", "INTEGER DEFAULT 0")
+                ("bus_stop", "is_accessible", "INTEGER DEFAULT 0"),
+                ("feedback", "status", "TEXT DEFAULT 'Pending'")
             ]
             for table, col, col_type in sqlite_cols_to_add:
                 try:
@@ -572,12 +706,6 @@ def init_db():
                             ("admin", default_pass_hash, "admin@smartbus.org"))
             con.commit()
             print("Default admin user created: admin / admin@1406")
-        else:
-            # Update existing admin password to admin@1406
-            new_hash = generate_password_hash("admin@1406")
-            cur.execute("UPDATE admin_user SET password_hash = %s WHERE username = %s", (new_hash, "admin"))
-            con.commit()
-            print("Admin password updated to admin@1406")
 
         # Seed Default Conductor
         try:
@@ -618,6 +746,7 @@ def init_db():
         # Seed full bus stops dataset (200 stops across 40 routes)
         seed_bus_stops(cur, con, db_type)
         seed_bus_schedules(cur, con, db_type)
+        _DB_INITIALIZED = True
     except Exception as e:
         print(f"Error during DB initialization: {e}")
     finally:
@@ -719,8 +848,8 @@ def seed_bus_stops(cur, con, db_type):
                                                                                                            8.2974, 77.1519, 3), (79, '83D', 'Kollemcode', 8.2913, 77.1132, 4), (80, '83D', 'Kakavillai', 8.2435, 77.2141, 5),
         (81, '83L', 'Marthandam', 8.3012, 77.2169, 1), (82, '83L', 'Kuzhithurai', 8.3195, 77.2025, 2), (83, '83L', 'Kaliyakkavilai',
                                                                                                         8.3344, 77.1702, 3), (84, '83L', 'Mangadu', 8.2974, 77.1519, 4), (85, '83L', 'Kalingarajapuram', 8.2764, 77.1508, 5),
-        (86, 'PCGII', 'Marthandam', 8.3012, 77.2169, 1), (87, 'PCGII', 'Kuzhithurai', 8.3195, 77.2025, 2), (88, 'PCGII', 'Kaliyakkavilai',
-                                                                                                            8.3344, 77.1702, 3), (89, 'PCGII', 'Choozhal', 8.3241, 77.135, 4), (90, 'PCGII', 'Vallavilai', 8.2814, 77.1242, 5),
+        (86, 'PCG II', 'Marthandam', 8.3012, 77.2169, 1), (87, 'PCG II', 'Kuzhithurai', 8.3195, 77.2025, 2), (88, 'PCG II', 'Kaliyakkavilai',
+                                                                                                            8.3344, 77.1702, 3), (89, 'PCG II', 'Choozhal', 8.3241, 77.135, 4), (90, 'PCG II', 'Vallavilai', 8.2814, 77.1242, 5),
         (91, '87', 'Marthandam', 8.3012, 77.2169, 1), (92, '87', 'Kaapukaadu', 8.3451, 77.182, 2), (93, '87', 'Munchirai',
                                                                                                     8.2882, 77.1833, 3), (94, '87', 'Puthukkadai', 8.2773, 77.1818, 4), (95, '87', 'Thengapattinam', 8.2375, 77.1692, 5),
         (96, '87A', 'Marthandam', 8.3012, 77.2169, 1), (97, '87A', 'Kaapukaadu', 8.3451, 77.182, 2), (98, '87A', 'Puthukkadai',
@@ -733,8 +862,8 @@ def seed_bus_stops(cur, con, db_type):
                                                                                                         8.2773, 77.1818, 3), (114, '87G', 'Enayam', 8.2253, 77.1883, 4), (115, '87G', 'Karungal', 8.2417, 77.2425, 5),
         (116, '87H', 'Marthandam', 8.3012, 77.2169, 1), (117, '87H', 'Kaapukaadu', 8.3451, 77.182, 2), (118, '87H', 'Puthukkadai',
                                                                                                         8.2773, 77.1818, 3), (119, '87H', 'Thozhicode', 8.2708, 77.1708, 4), (120, '87H', 'Karungal', 8.2417, 77.2425, 5),
-        (121, '87TSS', 'Marthandam', 8.3012, 77.2169, 1), (122, '87TSS', 'Kaapukaadu', 8.3451, 77.182, 2), (123, '87TSS', 'Puthukkadai',
-                                                                                                            8.2773, 77.1818, 3), (124, '87TSS', 'Enayam', 8.2253, 77.1883, 4), (125, '87TSS', 'Helan Nagar', 8.1824, 77.4017, 5),
+        (121, '87 TSS', 'Marthandam', 8.3012, 77.2169, 1), (122, '87 TSS', 'Kaapukaadu', 8.3451, 77.182, 2), (123, '87 TSS', 'Puthukkadai',
+                                                                                                            8.2773, 77.1818, 3), (124, '87 TSS', 'Enayam', 8.2253, 77.1883, 4), (125, '87 TSS', 'Helan Nagar', 8.1824, 77.4017, 5),
         (126, '9H', 'Colachel', 8.1755, 77.2511, 1), (127, '9H', 'Karungal', 8.2417, 77.2425, 2), (128, '9H', 'Thengapattinam',
                                                                                                    8.2375, 77.1692, 3), (129, '9H', 'Munchirai', 8.2882, 77.1833, 4), (130, '9H', 'Thoothur', 8.2891, 77.1205, 5),
         (131, '9J', 'Colachel', 8.1755, 77.2511, 1), (132, '9J', 'Karungal', 8.2417, 77.2425, 2), (133, '9J', 'Thengapattinam',
@@ -867,9 +996,9 @@ def seed_bus_stops(cur, con, db_type):
 
         if db_type == 'sqlite':
             cur.execute("""
-                INSERT OR REPLACE INTO bus (bus_id, bus_type, route_id, current_lat, current_long, speed, bus_number, reg_number, driver_name, current_lng, current_stop, status, capacity, occupancy, ticket_fare, depot_name)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, b_tuple)
+                INSERT OR REPLACE INTO bus (bus_id, bus_type, route_id, current_lat, bus_number, reg_number, driver_name, current_lng, current_stop, status, capacity, occupancy, ticket_fare, depot_name)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (b_idx, b_type, r_id, 8.3012, reg_no, reg_no, driver, 77.2169, orig, 'Active', 50, (idx * 3 + 12) % 45, fare, depot))
         elif db_type == 'postgres':
             cur.execute("""
                 INSERT INTO bus (bus_id, bus_type, route_id, current_lat, bus_number, reg_number, driver_name, current_lng, current_stop, status, capacity, occupancy, ticket_fare, depot_name)
@@ -889,27 +1018,58 @@ def seed_bus_stops(cur, con, db_type):
     print("Database seeded with 200 bus stops and 40 active buses across all 40 routes successfully!")
 
 
-# Initialize Database
+# Initialize Database (safe on serverless cold start; retried on first request if needed)
 try:
     init_db()
 except Exception as e:
     print(f"Notice: init_db completed with notice: {e}")
 
-ACTIVE_ADMIN_TOKENS = set()
+
+@app.before_request
+def _ensure_db_initialized():
+    """Ensure DB schema/seed runs once if startup init ran before runtime env vars."""
+    if request.path.startswith('/static/') or request.path == '/api/health':
+        return
+    if not _DB_INITIALIZED:
+        try:
+            init_db()
+        except Exception as e:
+            print(f"Deferred init_db notice: {e}")
+
+
+def _issue_auth_token(payload):
+    return TOKEN_SERIALIZER.dumps(payload)
+
+
+def _verify_auth_token(token, expected_role=None):
+    if not token:
+        return None
+    try:
+        data = TOKEN_SERIALIZER.loads(token, max_age=TOKEN_MAX_AGE_SECONDS)
+        if not isinstance(data, dict):
+            return None
+        if expected_role and data.get("role") != expected_role:
+            return None
+        return data
+    except (BadSignature, SignatureExpired):
+        return None
+
+
+def _extract_bearer_token():
+    auth_header = request.headers.get('Authorization', '')
+    if auth_header.startswith('Bearer '):
+        return auth_header.split(' ', 1)[1].strip()
+    return (request.args.get('token') or '').strip()
+
 
 # Admin Auth Decorator
-
-
 def admin_required(f):
     @wraps(f)
     def decorated(*args, **kwargs):
-        auth_header = request.headers.get('Authorization')
-        is_auth = False
-        if session.get('is_admin'):
-            is_auth = True
-        elif auth_header and auth_header.startswith('Bearer '):
-            token = auth_header.split(' ')[1]
-            if token in ACTIVE_ADMIN_TOKENS or token == session.get('admin_token') or token == "admin_secret_token_123":
+        is_auth = bool(session.get('is_admin'))
+        if not is_auth:
+            token = _extract_bearer_token()
+            if _verify_auth_token(token, expected_role='admin'):
                 is_auth = True
 
         if not is_auth:
@@ -927,6 +1087,42 @@ def home():
     return render_template("index.html")
 
 
+@app.route('/api/health')
+def health_check():
+    """Diagnostics endpoint to verify Postgres/Supabase or local SQLite connectivity."""
+    has_pg_env = bool(
+        _get_postgres_dsn()
+        or os.environ.get('SUPABASE_HOST')
+        or os.environ.get('POSTGRES_HOST')
+        or os.environ.get('PGHOST')
+    )
+    has_rest_only = bool(os.environ.get('SUPABASE_URL') and not has_pg_env)
+    try:
+        con, cur, db_type = get_db()
+        try:
+            cur.execute("SELECT COUNT(*) as c FROM route")
+            routes_cnt = (cur.fetchone() or {}).get("c", 0)
+        finally:
+            cur.close()
+            con.close()
+        return jsonify({
+            "status": "ok",
+            "db_backend": db_type,
+            "routes_count": routes_cnt,
+            "is_vercel": IS_VERCEL,
+            "has_postgres_env": has_pg_env,
+            "has_supabase_rest_only": has_rest_only,
+        }), 200
+    except Exception as e:
+        return jsonify({
+            "status": "error",
+            "error": str(e),
+            "is_vercel": IS_VERCEL,
+            "has_postgres_env": has_pg_env,
+            "has_supabase_rest_only": has_rest_only,
+        }), 500
+
+
 @app.route('/buses')
 def buses():
     sql = """
@@ -939,6 +1135,7 @@ def buses():
 
 
 @app.route("/routes")
+@app.route("/api/routes")
 def route():
     sql = "SELECT * FROM route"
     result = execute_query(sql, fetchall=True)
@@ -946,6 +1143,7 @@ def route():
 
 
 @app.route('/add_bus', methods=["POST"])
+@admin_required
 def add_bus():
     try:
         data = request.get_json() or {}
@@ -1116,10 +1314,11 @@ def search_bus():
 
             # Fetch schedule timings
             try:
-                con, cur, db_type = get_db()
-                sql_q = "SELECT departure_time, arrival_time FROM bus_schedule WHERE route_id = ?" if db_type == "sqlite" else "SELECT departure_time, arrival_time FROM bus_schedule WHERE route_id = %s"
-                cur.execute(sql_q, (item["route_id"],))
-                schedule_rows = cur.fetchall()
+                schedule_rows = execute_query(
+                    "SELECT departure_time, arrival_time FROM bus_schedule WHERE route_id = %s",
+                    params=(item["route_id"],),
+                    fetchall=True
+                ) or []
                 if schedule_rows:
                     item["departure_time"] = schedule_rows[0]["departure_time"]
                     item["arrival_time"] = schedule_rows[0]["arrival_time"]
@@ -1177,10 +1376,12 @@ def search_by_route_no():
 
             # Fetch schedule timings
             try:
-                con, cur, db_type = get_db()
-                sql_q = "SELECT departure_time, arrival_time FROM bus_schedule WHERE route_id = %s"
-                cur.execute(sql_q, (item["route_id"],))
-                schedule_rows = cur.fetchall()
+                norm_rid = item["route_id"].replace(" ", "").upper()
+                schedule_rows = execute_query(
+                    "SELECT departure_time, arrival_time FROM bus_schedule WHERE REPLACE(UPPER(CAST(route_id AS TEXT)), ' ', '') = %s",
+                    params=(norm_rid,),
+                    fetchall=True
+                ) or []
                 if schedule_rows:
                     item["departure_time"] = schedule_rows[0]["departure_time"]
                     item["arrival_time"] = schedule_rows[0]["arrival_time"]
@@ -1196,8 +1397,9 @@ def search_by_route_no():
 
             # Also fetch all stops along this route
             try:
-                sql_stops = "SELECT stop_name FROM bus_stop WHERE route_id = %s ORDER BY stop_order ASC"
-                stop_rows = execute_query(sql_stops, params=(item["route_id"],), fetchall=True)
+                norm_rid = item["route_id"].replace(" ", "").upper()
+                sql_stops = "SELECT stop_name FROM bus_stop WHERE REPLACE(UPPER(CAST(route_id AS TEXT)), ' ', '') = %s ORDER BY stop_order ASC"
+                stop_rows = execute_query(sql_stops, params=(norm_rid,), fetchall=True)
                 if stop_rows:
                     item["route_stops"] = [s["stop_name"] for s in stop_rows]
             except Exception:
@@ -1294,6 +1496,7 @@ def get_origins():
 
 
 @app.route("/add_route", methods=["POST"])
+@admin_required
 def add_route():
     try:
         data = request.get_json() or {}
@@ -1320,24 +1523,27 @@ def add_route():
 @app.route("/route_stops/<string:route_id>")
 @app.route("/get-route-stops/<string:route_id>")
 def get_route_stops(route_id):
+    norm_rid = route_id.replace(" ", "").upper()
     sql = """
         SELECT stop_id, stop_name, latitude, longitude, stop_order
         FROM bus_stop 
-        WHERE route_id = %s
+        WHERE REPLACE(UPPER(CAST(route_id AS TEXT)), ' ', '') = %s
         ORDER BY stop_order ASC
     """
-    stops = execute_query(sql, params=(route_id,), fetchall=True)
+    stops = execute_query(sql, params=(norm_rid,), fetchall=True)
     return jsonify(stops or [])
 
 
 @app.route("/route_buses/<string:route_id>")
 def route_buses(route_id):
-    sql = "SELECT bus_id, bus_number, bus_type, driver_name, status, occupancy, capacity FROM bus WHERE route_id = %s"
-    buses = execute_query(sql, params=(route_id,), fetchall=True)
+    norm_rid = route_id.replace(" ", "").upper()
+    sql = "SELECT bus_id, bus_number, bus_type, driver_name, status, occupancy, capacity FROM bus WHERE REPLACE(UPPER(CAST(route_id AS TEXT)), ' ', '') = %s"
+    buses = execute_query(sql, params=(norm_rid,), fetchall=True)
     return jsonify(buses or [])
 
 
 @app.route("/add_stop", methods=["POST"])
+@admin_required
 def add_stop():
     try:
         data = request.get_json() or {}
@@ -1452,8 +1658,7 @@ def admin_login():
             "SELECT * FROM admin_user WHERE username = %s", params=(username,), fetchone=True)
 
         if user and check_password_hash(user["password_hash"], password):
-            token = secrets.token_hex(16)
-            ACTIVE_ADMIN_TOKENS.add(token)
+            token = _issue_auth_token({"role": "admin", "username": username, "name": username})
             session['is_admin'] = True
             session['admin_user'] = username
             session['admin_token'] = token
@@ -1470,36 +1675,32 @@ def admin_login():
 
 @app.route("/api/admin/logout", methods=["POST"])
 def admin_logout():
-    auth_header = request.headers.get('Authorization')
-    if auth_header and auth_header.startswith('Bearer '):
-        t = auth_header.split(' ')[1]
-        ACTIVE_ADMIN_TOKENS.discard(t)
-    if 'admin_token' in session:
-        ACTIVE_ADMIN_TOKENS.discard(session.get('admin_token'))
     session.clear()
     return jsonify({"message": "Logged out successfully"})
 
 
 @app.route("/api/admin/check_auth")
 def check_auth():
-    auth_header = request.headers.get('Authorization')
     is_auth = False
+    username = None
     if session.get('is_admin'):
         is_auth = True
-    elif auth_header and auth_header.startswith('Bearer '):
-        token = auth_header.split(' ')[1]
-        if token in ACTIVE_ADMIN_TOKENS or token == session.get('admin_token') or token == "admin_secret_token_123":
+        username = session.get('admin_user', 'admin')
+    else:
+        token = _extract_bearer_token()
+        payload = _verify_auth_token(token, expected_role='admin')
+        if payload:
             is_auth = True
+            username = payload.get('username', 'admin')
 
     return jsonify({
         "authenticated": is_auth,
-        "username": session.get('admin_user', 'admin') if is_auth else None
+        "username": username
     })
 
 # -------------------------------------------------------------
 # MULTI-ROLE AUTHENTICATION ENDPOINTS (Conductor, Passenger, Admin)
 # -------------------------------------------------------------
-ACTIVE_ROLE_SESSIONS = {}
 
 
 @app.route("/api/auth/conductor/login", methods=["POST"])
@@ -1516,7 +1717,6 @@ def conductor_login():
         if not user or not check_password_hash(user["password_hash"], password):
             return jsonify({"error": "Invalid Conductor ID or Password"}), 401
 
-        token = secrets.token_hex(16)
         session_info = {
             "role": "conductor",
             "user_id": user["id"],
@@ -1524,7 +1724,7 @@ def conductor_login():
             "name": user["name"],
             "depot_name": user.get("depot_name", "Marthandam Depot")
         }
-        ACTIVE_ROLE_SESSIONS[token] = session_info
+        token = _issue_auth_token(session_info)
 
         return jsonify({
             "message": f"Welcome Conductor {user['name']}!",
@@ -1550,7 +1750,6 @@ def passenger_login():
         if not user or not check_password_hash(user["password_hash"], password):
             return jsonify({"error": "Invalid Mobile Number or Password"}), 401
 
-        token = secrets.token_hex(16)
         psg_id = user.get("passenger_id") or f"PSG-{1000 + user.get('id', 1)}"
         session_info = {
             "role": "passenger",
@@ -1559,7 +1758,7 @@ def passenger_login():
             "name": user["name"],
             "phone": user["phone"]
         }
-        ACTIVE_ROLE_SESSIONS[token] = session_info
+        token = _issue_auth_token(session_info)
 
         return jsonify({
             "message": f"Welcome back, {user['name']}!",
@@ -1593,7 +1792,6 @@ def passenger_register():
         sql = "INSERT INTO passenger_user (passenger_id, name, phone, password_hash) VALUES (%s, %s, %s, %s)"
         pid = execute_query(sql, params=(passenger_id, name, phone, pass_hash), commit=True)
 
-        token = secrets.token_hex(16)
         session_info = {
             "role": "passenger",
             "user_id": pid or 1,
@@ -1601,7 +1799,7 @@ def passenger_register():
             "name": name,
             "phone": phone
         }
-        ACTIVE_ROLE_SESSIONS[token] = session_info
+        token = _issue_auth_token(session_info)
 
         return jsonify({
             "message": f"Passenger Account Created Successfully! Your Passenger ID is {passenger_id}",
@@ -1617,21 +1815,13 @@ def passenger_register():
 
 @app.route("/api/auth/me", methods=["GET"])
 def get_current_user_me():
-    auth_header = request.headers.get('Authorization', '')
-    token = auth_header.replace('Bearer ', '').strip() if auth_header else ''
-
-    if token and token in ACTIVE_ROLE_SESSIONS:
-        info = ACTIVE_ROLE_SESSIONS[token]
+    token = _extract_bearer_token()
+    info = _verify_auth_token(token)
+    if info:
         return jsonify({
             "authenticated": True,
             "role": info.get("role", "guest"),
             "user": info
-        })
-    elif token and (token in ACTIVE_ADMIN_TOKENS or token == session.get('admin_token') or token == "admin_secret_token_123"):
-        return jsonify({
-            "authenticated": True,
-            "role": "admin",
-            "user": {"name": session.get('admin_user', 'admin'), "username": session.get('admin_user', 'admin')}
         })
     elif session.get('is_admin'):
         return jsonify({
@@ -1801,7 +1991,7 @@ def admin_get_buses():
         sql += " AND b.bus_type = %s"
         params.append(category_filter)
     if search_query:
-        sql += " AND (LOWER(b.bus_number) LIKE %s OR LOWER(b.bus_type) LIKE %s OR LOWER(b.depot_name) LIKE %s OR CAST(b.bus_id AS CHAR) LIKE %s)"
+        sql += " AND (LOWER(b.bus_number) LIKE %s OR LOWER(b.bus_type) LIKE %s OR LOWER(b.depot_name) LIKE %s OR CAST(b.bus_id AS TEXT) LIKE %s)"
         p = f"%{search_query}%"
         params.extend([p, p, p, p])
 
@@ -2365,21 +2555,41 @@ def book_ticket():
         from_stop = data.get("from_stop", "").strip()
         to_stop = data.get("to_stop", "").strip()
         seats = int(data.get("seats", 1))
-        name = data.get("passenger_name", "Commuter").strip()
+        name = data.get("passenger_name", "Commuter").strip() or "Commuter"
         phone = data.get("passenger_phone", "").strip()
         promo_code = data.get("promo_code", "").strip().upper()
 
         if not bus_id or not from_stop or not to_stop:
             return jsonify({"error": "Bus ID, Origin, and Destination stops are required"}), 400
+        if seats < 1 or seats > 20:
+            return jsonify({"error": "Seats must be between 1 and 20"}), 400
 
         bus = execute_query("SELECT * FROM bus WHERE bus_id = %s",
                             params=(bus_id,), fetchone=True)
         if not bus:
             return jsonify({"error": "Bus not found"}), 404
 
-        base_fare = bus.get("ticket_fare") if bus.get(
-            "ticket_fare") is not None else 25.0
-        total_raw_fare = round(base_fare * seats, 2)
+        base_fare = float(bus.get("ticket_fare")) if bus.get("ticket_fare") else 15.0
+
+        # Compute stage-proportional fare matching UI when stops exist on the route
+        single_fare = base_fare
+        route_id = bus.get("route_id", "")
+        if route_id:
+            norm_rid = str(route_id).replace(" ", "").upper()
+            stops = execute_query(
+                "SELECT stop_name, stop_order FROM bus_stop WHERE REPLACE(UPPER(CAST(route_id AS TEXT)), ' ', '') = %s ORDER BY stop_order ASC",
+                params=(norm_rid,),
+                fetchall=True,
+            ) or []
+            if len(stops) >= 2:
+                idx_from = next((i for i, s in enumerate(stops) if s["stop_name"].strip().upper() == from_stop.upper()), None)
+                idx_to = next((i for i, s in enumerate(stops) if s["stop_name"].strip().upper() == to_stop.upper()), None)
+                if idx_from is not None and idx_to is not None:
+                    total_stages = max(1, len(stops) - 1)
+                    stage_dist = max(1, abs(idx_to - idx_from))
+                    single_fare = float(max(5, round((stage_dist / total_stages) * base_fare)))
+
+        total_raw_fare = round(single_fare * seats, 2)
         discount = 0.0
 
         if promo_code == "TNSTC1":
@@ -2730,10 +2940,30 @@ def issue_pass():
         return jsonify({"error": str(e)}), 500
 
 
+@app.route("/api/sos", methods=["POST"])
+def trigger_sos_alert():
+    try:
+        data = request.get_json() or {}
+        name = (data.get("passenger_name") or "Passenger").strip()
+        phone = (data.get("passenger_phone") or "").strip()
+        lat = data.get("latitude")
+        lng = data.get("longitude")
+        if not phone:
+            return jsonify({"error": "Mobile number is required for SOS alert"}), 400
+        execute_query(
+            "INSERT INTO sos_alert (passenger_name, passenger_phone, latitude, longitude, status) VALUES (%s, %s, %s, %s, 'Active')",
+            params=(name, phone, lat, lng),
+            commit=True,
+        )
+        return jsonify({"message": "Emergency SOS alert dispatched!"})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
 @app.route("/api/passes/verify/<string:pass_id>", methods=["GET"])
 def verify_pass(pass_id):
     try:
-        ticket = execute_query("SELECT * FROM ticket WHERE ticket_id = %s", params=(pass_id,), fetchone=True)
+        ticket = execute_query("SELECT * FROM ticket WHERE UPPER(ticket_id) = UPPER(%s)", params=(pass_id.strip(),), fetchone=True)
         if not ticket:
             return jsonify({"valid": False, "message": "Pass Not Found or Invalid ID"}), 404
         return jsonify({
@@ -2776,14 +3006,25 @@ def admin_sales_report():
 def admin_export_csv():
     try:
         tickets = execute_query("SELECT ticket_id, route_id, passenger_name, from_stop, to_stop, seats, fare_paid, promo_code, status, created_at FROM ticket ORDER BY created_at DESC", fetchall=True) or []
-        csv_lines = ["Ticket ID,Route ID,Passenger Name,From Stop,To Stop,Seats,Fare Paid (INR),Promo/Pass,Status,Date"]
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(["Ticket ID", "Route ID", "Passenger Name", "From Stop", "To Stop", "Seats", "Fare Paid (INR)", "Promo/Pass", "Status", "Date"])
         for t in tickets:
-            line = f'"{t.get("ticket_id")}","{t.get("route_id")}","{t.get("passenger_name")}","{t.get("from_stop")}","{t.get("to_stop")}",{t.get("seats")},{t.get("fare_paid")},"{t.get("promo_code")}","{t.get("status")}","{t.get("created_at")}"'
-            csv_lines.append(line)
+            writer.writerow([
+                t.get("ticket_id", ""),
+                t.get("route_id", ""),
+                t.get("passenger_name", ""),
+                t.get("from_stop", ""),
+                t.get("to_stop", ""),
+                t.get("seats", 1),
+                t.get("fare_paid", 0.0),
+                t.get("promo_code", ""),
+                t.get("status", ""),
+                t.get("created_at", ""),
+            ])
 
-        csv_content = "\n".join(csv_lines)
         return Response(
-            csv_content,
+            buf.getvalue(),
             mimetype="text/csv",
             headers={"Content-disposition": "attachment; filename=tnstc_ticket_sales_report.csv"}
         )

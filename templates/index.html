@@ -1100,9 +1100,10 @@
         @media print {
             @page {
                 size: portrait;
-                margin: 0;
+                margin: 0.4cm;
             }
-            html, body {
+            body.printing-ticket,
+            body.printing-pass {
                 background: white !important;
                 padding: 0 !important;
                 margin: 0 !important;
@@ -1110,10 +1111,12 @@
                 height: 100% !important;
                 overflow: hidden !important;
             }
-            body > * {
+            body.printing-ticket > *,
+            body.printing-pass > * {
                 display: none !important;
             }
-            #ticket-modal {
+            body.printing-ticket #ticket-modal,
+            body.printing-pass #modal-ticket-view {
                 display: flex !important;
                 position: fixed !important;
                 left: 0 !important;
@@ -1127,7 +1130,7 @@
                 justify-content: center !important;
                 z-index: 99999 !important;
             }
-            #ticket-modal .modal-body {
+            body.printing-ticket #ticket-modal .modal-body {
                 background: transparent !important;
                 box-shadow: none !important;
                 max-height: none !important;
@@ -1135,7 +1138,8 @@
                 padding: 0 !important;
                 margin: 0 auto !important;
             }
-            #printable-ticket-card {
+            body.printing-ticket #printable-ticket-card,
+            body.printing-pass #printable-pass-card {
                 position: relative !important;
                 margin: 0 auto !important;
                 width: 380px !important;
@@ -1148,12 +1152,15 @@
                 transform-origin: center top !important;
                 background: #fdf8ef !important;
             }
-            .close-btn,
-            #ticket-payment-box,
-            #ticket-paid-box,
-            #toast-container,
-            #ticket-stops-customizer-box,
+            body.printing-ticket .close-btn,
+            body.printing-ticket #ticket-payment-box,
+            body.printing-ticket #ticket-paid-box,
+            body.printing-ticket #toast-container,
+            body.printing-ticket #ticket-stops-customizer-box,
+            body.printing-pass .close-btn,
+            body.printing-pass .no-print,
             .navbar,
+            .admin-sidebar,
             .public-alert-ticker {
                 display: none !important;
                 visibility: hidden !important;
@@ -1258,29 +1265,29 @@
                         </div>
                         
                         <div class="swap-container">
-                            <button class="swap-modern-btn" onclick="swapOriginDest()" title="Swap Origin & Destination"><i class="fas fa-exchange-alt"></i></button>
+                            <button type="button" class="swap-modern-btn" onclick="swapOriginDest()" title="Swap Origin & Destination"><i class="fas fa-exchange-alt"></i></button>
                         </div>
 
                         <div class="form-group" style="position:relative;">
                             <i class="fas fa-location-dot input-icon-left" style="color: var(--danger);"></i>
-                            <input type="text" id="search-dest" class="with-icon" placeholder="Destination / சேரும் இடம் (e.g. புதுக்கடை / PUTHUKADAI)" list="dest-options" onfocus="fetchDestinations()" oninput="fetchDestinations()" style="padding-right: 45px;">
+                            <input type="text" id="search-dest" class="with-icon" placeholder="Destination / சேரும் இடம் (e.g. புதுக்கடை / PUTHUKADAI)" list="dest-options" onfocus="fetchDestinations()" oninput="fetchDestinations()" onkeydown="if(event.key==='Enter'){event.preventDefault(); searchBus();}" style="padding-right: 45px;">
                             <datalist id="dest-options"></datalist>
                             <i class="fas fa-microphone" id="mic-btn" style="position: absolute; right: 15px; top: 50%; transform: translateY(-50%); cursor: pointer; color: var(--primary); font-size: 1.2rem; z-index: 5;" onclick="startVoiceRecognition()" title="Voice Search"></i>
                         </div>
 
-                        <button class="btn btn-full" id="btn-search" onclick="searchBus()"><i class="fas fa-search"></i> <span id="btn-search-text">Search Bus</span></button>
+                        <button type="button" class="btn btn-full" id="btn-search" onclick="searchBus()"><i class="fas fa-search"></i> <span id="btn-search-text">Search Bus</span></button>
                     </div>
 
                     <!-- Mode 2: Search by Route Number -->
                     <div id="search-box-routeno" style="display:none;">
                         <div class="form-group" style="position:relative;">
                             <i class="fas fa-bus-simple input-icon-left" style="color: var(--secondary);"></i>
-                            <input type="text" id="search-route-number" class="with-icon" placeholder="Enter Route No. (e.g. 81A, 82M, 309, 382, 451)" list="route-number-options" onfocus="fetchRouteNumberSuggestions()" oninput="fetchRouteNumberSuggestions()" style="text-transform:uppercase; padding-right: 45px;">
+                            <input type="text" id="search-route-number" class="with-icon" placeholder="Enter Route No. (e.g. 81A, 82M, 309, 382, 451)" list="route-number-options" onfocus="fetchRouteNumberSuggestions()" oninput="fetchRouteNumberSuggestions()" onkeydown="if(event.key==='Enter'){event.preventDefault(); searchByRouteNo();}" style="text-transform:uppercase; padding-right: 45px;">
                             <datalist id="route-number-options"></datalist>
                             <i class="fas fa-microphone" id="mic-btn-route" style="position: absolute; right: 15px; top: 50%; transform: translateY(-50%); cursor: pointer; color: var(--secondary); font-size: 1.2rem; z-index: 5;" onclick="startVoiceRouteRecognition()" title="Voice Search Route Number"></i>
                         </div>
 
-                        <button class="btn btn-full" id="btn-search-route" onclick="searchByRouteNo()" style="background:var(--secondary); color:white;"><i class="fas fa-search"></i> <span id="btn-search-route-text">Find Bus by Route No. (தடம் எண் தேடுக)</span></button>
+                        <button type="button" class="btn btn-full" id="btn-search-route" onclick="searchByRouteNo()" style="background:var(--secondary); color:white;"><i class="fas fa-search"></i> <span id="btn-search-route-text">Find Bus by Route No. (தடம் எண் தேடுக)</span></button>
                     </div>
 
                     <h3 style="margin-top: 25px; font-size: 1.1rem; border-bottom: 2px solid var(--border); padding-bottom: 8px;" id="search-results-title">Search Results</h3>
@@ -1503,10 +1510,10 @@
                     </div>
 
                     <div id="ticket-paid-box" style="display: none; margin-bottom: 6px;">
-                        <button class="btn btn-full btn-primary" onclick="window.print()" style="padding: 10px; border-radius: 8px; margin-bottom: 8px; font-weight: 600; width: 100%; border:none;">
+                        <button type="button" class="btn btn-full btn-primary" onclick="printTicketCard()" style="padding: 10px; border-radius: 8px; margin-bottom: 8px; font-weight: 600; width: 100%; border:none;">
                             <i class="fas fa-print"></i> Print / Download Ticket (PDF)
                         </button>
-                        <button class="btn btn-full" onclick="issueNextTicket()" style="padding: 10px; border-radius: 8px; font-weight: 700; width: 100%; border: 2px solid #1b4332; color: #1b4332; background: #e8f5e9; cursor: pointer;">
+                        <button type="button" class="btn btn-full" onclick="issueNextTicket()" style="padding: 10px; border-radius: 8px; font-weight: 700; width: 100%; border: 2px solid #1b4332; color: #1b4332; background: #e8f5e9; cursor: pointer;">
                             <i class="fas fa-ticket-alt"></i> Issue Next Ticket
                         </button>
                     </div>
@@ -1581,7 +1588,7 @@
     <div id="view-busstand" class="view-section">
         <div class="container" style="max-width: 1100px; margin: 20px auto;">
             <div class="card" style="background: #0f172a; color: #f8fafc; border: 2px solid #334155; box-shadow: 0 20px 50px rgba(0,0,0,0.5);">
-                <div style="display:flex; justify-space-between; align-items:center; border-bottom: 2px solid #334155; padding-bottom:15px; margin-bottom:20px; flex-wrap:wrap; gap:15px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; border-bottom: 2px solid #334155; padding-bottom:15px; margin-bottom:20px; flex-wrap:wrap; gap:15px;">
                     <div>
                         <h2 style="color:#38bdf8; margin:0; display:flex; align-items:center; gap:10px;"><i class="fas fa-tv" style="color:#38bdf8; background:rgba(56,189,248,0.15); padding:8px; border-radius:10px;"></i> Terminal Live LED Board / பேருந்து நிலைய அறிவிப்பு பலகை</h2>
                         <span style="font-size:0.85rem; color:#94a3b8;">Real-Time Departure Schedule & Platform Tracker</span>
@@ -2143,15 +2150,15 @@
                     <!-- TAB 8: FINANCIAL & SALES REPORTS -->
                     <div id="admin-tab-reports" class="admin-tab-content" style="display: none;">
                         <div class="card">
-                            <div style="display:flex; justify-space-between; align-items:center; margin-bottom:20px; flex-wrap:wrap; gap:12px;">
+                            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:20px; flex-wrap:wrap; gap:12px;">
                                 <div>
                                     <h2><i class="fas fa-file-invoice-dollar" style="color:var(--success);"></i> Live Sales & Financial Analytics / நிதி & நேரடி விற்பனை அறிக்கைகள்</h2>
                                     <p style="color:var(--text-muted); margin:0; font-size:0.9rem;">Real-time passenger bookings, revenue collections, route breakdown & CSV export</p>
                                 </div>
                                 <div style="display:flex; gap:10px; flex-wrap:wrap;">
-                                    <button class="btn" onclick="loadAdminSalesReport()" style="background:#0284c7; color:white;"><i class="fas fa-sync-alt"></i> Refresh Live Sales</button>
-                                    <a href="/api/admin/reports/export_csv" target="_blank" class="btn" style="background:#059669; color:white;"><i class="fas fa-file-csv"></i> Export Official CSV</a>
-                                    <button class="btn btn-primary" onclick="window.print()"><i class="fas fa-print"></i> Print Report</button>
+                                    <button type="button" class="btn" onclick="loadAdminSalesReport()" style="background:#0284c7; color:white;"><i class="fas fa-sync-alt"></i> Refresh Live Sales</button>
+                                    <button type="button" class="btn" onclick="exportSalesReportCSV()" style="background:#059669; color:white;"><i class="fas fa-file-csv"></i> Export Official CSV</button>
+                                    <button type="button" class="btn btn-primary" onclick="window.print()"><i class="fas fa-print"></i> Print Report</button>
                                 </div>
                             </div>
 
@@ -4043,7 +4050,146 @@
             }
         }
 
-                async function searchBus() {
+                
+        // -------------------------
+        // Route Number Search Module
+        // -------------------------
+        function switchSearchTab(mode) {
+            const btnStop = document.getElementById('tab-btn-search-stop');
+            const btnRoute = document.getElementById('tab-btn-search-routeno');
+            const boxStop = document.getElementById('search-box-stop');
+            const boxRoute = document.getElementById('search-box-routeno');
+
+            if (mode === 'stop') {
+                if (boxStop) boxStop.style.display = 'block';
+                if (boxRoute) boxRoute.style.display = 'none';
+                if (btnStop) { btnStop.style.background = 'var(--primary)'; btnStop.style.color = 'white'; }
+                if (btnRoute) { btnRoute.style.background = 'transparent'; btnRoute.style.color = 'var(--text-muted)'; }
+            } else {
+                if (boxStop) boxStop.style.display = 'none';
+                if (boxRoute) boxRoute.style.display = 'block';
+                if (btnStop) { btnStop.style.background = 'transparent'; btnStop.style.color = 'var(--text-muted)'; }
+                if (btnRoute) { btnRoute.style.background = 'var(--secondary)'; btnRoute.style.color = 'white'; }
+                fetchRouteNumberSuggestions();
+            }
+        }
+
+        let cachedRouteNumbers = null;
+        async function fetchRouteNumberSuggestions() {
+            const dataList = document.getElementById('route-number-options');
+            if (cachedRouteNumbers && dataList && dataList.children.length > 0) return;
+            try {
+                const res = await fetch('/get-all-route-numbers');
+                if (!res.ok) return;
+                const routes = await res.json();
+                if (dataList && Array.isArray(routes)) {
+                    cachedRouteNumbers = routes;
+                    dataList.innerHTML = routes.map(r => `<option value="${r.route_id}">Route ${r.route_id} (${r.origin} ➔ ${r.destination})</option>`).join('');
+                }
+            } catch(e) {}
+        }
+
+        function _escArg(val) {
+            return String(val ?? '').split('\\').join('\\\\').split("'").join("\\'");
+        }
+
+        async function searchByRouteNo() {
+            const routeNo = document.getElementById('search-route-number')?.value.trim().toUpperCase();
+            if (!routeNo) {
+                showToast("Please enter a Route Number (e.g. 81A, 82M, 309)", "warning");
+                return;
+            }
+
+            const list = document.getElementById('search-results-list');
+            list.innerHTML = `<div style="padding:15px; text-align:center; color:var(--primary);"><i class="fas fa-spinner fa-spin"></i> Searching buses on Route ${routeNo}...</div>`;
+
+            try {
+                const res = await fetch(`/search_by_route_no?route_no=${encodeURIComponent(routeNo)}`);
+                const matchingBuses = await res.json();
+
+                list.innerHTML = '';
+                if (!res.ok) {
+                    const errMsg = (matchingBuses && matchingBuses.error) ? matchingBuses.error : `Error searching Route Number "${routeNo}".`;
+                    list.innerHTML = `<div style="padding:15px; text-align:center; color:var(--danger);"><i class="fas fa-exclamation-circle"></i> ${errMsg}</div>`;
+                    return;
+                }
+                if (!Array.isArray(matchingBuses) || matchingBuses.length === 0) {
+                    list.innerHTML = `<div style="padding:15px; text-align:center; color:var(--danger);"><i class="fas fa-exclamation-circle"></i> No buses found for Route Number "${routeNo}".</div>`;
+                    return;
+                }
+
+                list.innerHTML = `<div style="font-weight:700; color:var(--secondary); margin-bottom:10px;"><i class="fas fa-bus-simple"></i> Buses Found on Route Number ${routeNo}:</div>`;
+
+                matchingBuses.forEach(bus => {
+                    const safeBusId = bus.bus_id || 1;
+                    const busType = bus.bus_type || 'Standard Deluxe';
+                    const depotName = bus.depot_name || 'Marthandam Depot';
+                    const routeId = bus.route_id || routeNo;
+                    const busRegNo = bus.bus_number || `BUS-${safeBusId}`;
+                    const estFare = (bus.ticket_fare && bus.ticket_fare > 0) ? bus.ticket_fare : 15;
+                    const crowdPct = Math.round(((bus.occupancy || 0) / (bus.capacity || 50)) * 100);
+                    const crowdText = crowdPct > 80 ? 'Crowded' : (crowdPct > 40 ? 'Moderate' : 'Seats Available');
+                    const crowdColor = crowdPct > 80 ? 'var(--danger)' : (crowdPct > 40 ? 'var(--warning)' : 'var(--success)');
+                    const displayOrigin = (bus.origin_ta && bus.origin_ta !== bus.origin) ? `${bus.origin_ta} (${bus.origin})` : bus.origin;
+                    const displayDest = (bus.destination_ta && bus.destination_ta !== bus.destination) ? `${bus.destination_ta} (${bus.destination})` : bus.destination;
+                    const schedulesHtml = (bus.all_schedules && bus.all_schedules.length > 0) ? `<div style="font-size:0.75rem; color:#64748b; margin-top:3px;"><i class="fas fa-calendar-alt"></i> Daily Trips: ${bus.all_schedules.join(' &nbsp;|&nbsp; ')}</div>` : '';
+                    const stopsHtml = (bus.route_stops && bus.route_stops.length > 0) ? `<div style="font-size:0.75rem; color:#475569; margin-top:3px; background:#f8fafc; padding:4px 8px; border-radius:6px; border:1px solid #e2e8f0;"><i class="fas fa-map-location-dot" style="color:var(--primary);"></i> Stops: ${bus.route_stops.join(' ➔ ')}</div>` : '';
+
+                    const item = document.createElement('div');
+                    item.style.cssText = "background:white; padding:15px; border-radius:12px; margin-bottom:10px; border-left:5px solid var(--secondary); box-shadow:0 2px 10px rgba(0,0,0,0.05); display:flex; justify-content:space-between; align-items:center;";
+                    item.innerHTML = `
+                        <div>
+                            <div>
+                                <strong style="font-size:1.1rem; color:var(--secondary);"><i class="fas fa-bus-simple"></i> Route ${routeId}</strong>
+                                <span style="font-size:0.85rem; color:var(--text-muted); font-weight:600; margin-left:4px;">(${busRegNo})</span>
+                                <span class="badge badge-info" style="margin-left:6px;"><i class="fas fa-building"></i> ${depotName}</span>
+                            </div>
+                            <div style="font-size:0.85rem; color:var(--text-main); margin-top:5px; font-weight:700;">
+                                ${displayOrigin} &rarr; ${displayDest}
+                            </div>
+                            ${schedulesHtml}
+                            ${stopsHtml}
+                            <div style="font-size:0.85rem; margin-top:4px;">
+                                <span style="color:var(--success); font-weight:700; margin-right:12px;"><i class="fas fa-ticket-alt"></i> ₹${estFare} (${busType})</span>
+                                <span style="color:${crowdColor}; font-weight:600;"><i class="fas fa-users"></i> ${crowdText}</span>
+                            </div>
+                        </div>
+                        <div style="display:flex; flex-direction:column; gap:6px;">
+                            <button type="button" class="btn btn-small btn-primary" onclick="generateTicket('${_escArg(safeBusId)}', '${_escArg(bus.origin)}', '${_escArg(bus.destination)}', ${estFare}, '${_escArg(busType)}', '${_escArg(routeId)}', '${_escArg(depotName)}', '${_escArg(busRegNo)}')"><i class="fas fa-ticket-alt"></i> Ticket 🎫</button>
+                            <button type="button" class="btn btn-small btn-info" onclick="handleCardTrackClick('${_escArg(routeId)}', '${_escArg(bus.origin)}', '${_escArg(bus.destination)}', '${_escArg(safeBusId)}', '${_escArg(busRegNo)}')"><i class="fas fa-map"></i> Track</button>
+                        </div>
+                    `;
+                    list.appendChild(item);
+                });
+            } catch(e) {
+                list.innerHTML = `<div style="padding:15px; text-align:center; color:var(--danger);">Error searching Route Number "${routeNo}".</div>`;
+            }
+        }
+
+        function startVoiceRouteRecognition() {
+            const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+            if (!SpeechRecognition) { showToast("Browser does not support Voice Search", "error"); return; }
+
+            const recognition = new SpeechRecognition();
+            recognition.lang = 'en-IN';
+            const micBtn = document.getElementById('mic-btn-route');
+            if (micBtn) micBtn.style.color = 'var(--danger)';
+
+            recognition.start();
+
+            recognition.onresult = function(event) {
+                const transcript = event.results[0][0].transcript.toUpperCase().replace(/\s+/g, '');
+                showToast(`Voice heard: "${transcript}"`, "info");
+                const routeInput = document.getElementById('search-route-number');
+                if (routeInput) {
+                    routeInput.value = transcript;
+                    searchByRouteNo();
+                }
+            };
+            recognition.onend = function() { if (micBtn) micBtn.style.color = 'var(--secondary)'; };
+        }
+
+        async function searchBus() {
             const origin = document.getElementById('search-origin').value.trim();
             const dest = document.getElementById('search-dest').value.trim();
 
@@ -4163,8 +4309,8 @@
                             </div>
                         </div>
                         <div style="display:flex; flex-direction:column; gap:6px;">
-                            <button class="btn btn-small btn-primary" onclick="generateTicket('${bus.bus_id}', '${bus.origin}', '${bus.destination}', ${estFare}, '${busType}', '${routeId}', '${depotName}', '${busRegNo}')"><i class="fas fa-ticket-alt"></i> Ticket 🎫</button>
-                            <button class="btn btn-small btn-info" onclick="handleCardTrackClick('${routeId}', '${bus.origin}', '${bus.destination}', '${bus.bus_id}', '${busRegNo}')"><i class="fas fa-map"></i> Track</button>
+                            <button type="button" class="btn btn-small btn-primary" onclick="generateTicket('${_escArg(bus.bus_id || 1)}', '${_escArg(bus.origin)}', '${_escArg(bus.destination)}', ${estFare}, '${_escArg(busType)}', '${_escArg(routeId)}', '${_escArg(depotName)}', '${_escArg(busRegNo)}')"><i class="fas fa-ticket-alt"></i> Ticket 🎫</button>
+                            <button type="button" class="btn btn-small btn-info" onclick="handleCardTrackClick('${_escArg(routeId)}', '${_escArg(bus.origin)}', '${_escArg(bus.destination)}', '${_escArg(bus.bus_id || 1)}', '${_escArg(busRegNo)}')"><i class="fas fa-map"></i> Track</button>
                         </div>
                     `;
                     list.appendChild(item);
@@ -4222,7 +4368,7 @@
                 const transcript = event.results[0][0].transcript.toLowerCase();
                 showToast(`Voice heard: "${transcript}"`, "info");
                 
-                const places = ["marthandam", "karungal", "enayam", "colachel", "nagercoil", "kanyakumari", "thiruvananathapuram", "thengapattinam", "eraiyumanthurai", "neerody", "puthukadai"];
+                const places = ["marthandam", "karungal", "enayam", "colachel", "nagercoil", "kanyakumari", "thiruvananthapuram", "thengapattinam", "eraiyumanthurai", "neerody", "puthukadai", "kuzhithurai", "kaliyakkavilai", "thuckalay", "munchirai"];
                 let found = places.filter(p => transcript.includes(p));
                 if (found.length >= 2) {
                     document.getElementById('search-origin').value = found[0].toUpperCase();
@@ -4322,7 +4468,7 @@
             let routeId = window.activeTrackingRouteId || 'R1';
             let routeStops = [];
             try {
-                const res = await fetch(`/get-route-stops/${routeId}`);
+                const res = await fetch(`/get-route-stops/${encodeURIComponent(routeId)}`);
                 routeStops = await res.json();
             } catch(e) {}
 
@@ -4778,6 +4924,85 @@
 
         function closeTicketModal() { closeModal('ticket-modal'); }
 
+        function printTicketCard() {
+            document.body.classList.remove('printing-pass');
+            document.body.classList.add('printing-ticket');
+            try {
+                window.print();
+            } finally {
+                setTimeout(() => document.body.classList.remove('printing-ticket'), 500);
+            }
+        }
+
+        function printTravelPassCard() {
+            document.body.classList.remove('printing-ticket');
+            document.body.classList.add('printing-pass');
+            try {
+                window.print();
+            } finally {
+                setTimeout(() => document.body.classList.remove('printing-pass'), 500);
+            }
+        }
+
+        async function exportSalesReportCSV() {
+            try {
+                const res = await authFetch('/api/admin/reports/export_csv');
+                if (!res.ok) {
+                    showToast("Failed to export CSV report", "error");
+                    return;
+                }
+                const blob = await res.blob();
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = 'tnstc_ticket_sales_report.csv';
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                URL.revokeObjectURL(url);
+                showToast("Sales report CSV downloaded!", "success");
+            } catch (e) {
+                showToast("Error exporting CSV report", "error");
+            }
+        }
+
+        async function handleSOSTrigger(e) {
+            e.preventDefault();
+            const name = document.getElementById('sos-name')?.value.trim() || 'Passenger';
+            const phone = document.getElementById('sos-phone')?.value.trim() || '';
+            if (!phone) {
+                showToast("Mobile number is required for SOS alert", "warning");
+                return;
+            }
+            const sendAlert = async (lat, lng) => {
+                try {
+                    const res = await fetch('/api/sos', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ passenger_name: name, passenger_phone: phone, latitude: lat, longitude: lng })
+                    });
+                    const data = await res.json();
+                    if (res.ok) {
+                        closeModal('modal-sos');
+                        showToast(data.message || "Emergency SOS Alert Sent!", "success");
+                    } else {
+                        showToast(data.error || "Failed to send SOS alert", "error");
+                    }
+                } catch (err) {
+                    showToast("Network error sending SOS alert", "error");
+                }
+            };
+            if (navigator.geolocation) {
+                navigator.geolocation.getCurrentPosition(
+                    (pos) => sendAlert(pos.coords.latitude, pos.coords.longitude),
+                    () => sendAlert(null, null),
+                    { timeout: 3000 }
+                );
+            } else {
+                sendAlert(null, null);
+            }
+        }
+
         // ----------------------------------------------------
         // NEW FEATURE HANDLERS: BUS STAND LED, CONDUCTOR, PASSES, SPEECH, REPORTS
         // ----------------------------------------------------
@@ -5071,6 +5296,15 @@
             }
         }
 
+        function _escHtml(str) {
+            return String(str ?? '')
+                .replaceAll('&', '&amp;')
+                .replaceAll('<', '&lt;')
+                .replaceAll('>', '&gt;')
+                .replaceAll('"', '&quot;')
+                .replaceAll("'", '&#39;');
+        }
+
         function filterAdminSalesTickets() {
             const searchInput = document.getElementById('report-ticket-search');
             const search = searchInput ? searchInput.value.trim().toLowerCase() : '';
@@ -5103,18 +5337,18 @@
                     const fareVal = parseFloat(t.fare_paid) || 0.0;
                     return `
                         <tr>
-                            <td><strong style="font-size:0.82rem; color:var(--primary); font-family:monospace;">${t.ticket_id}</strong></td>
-                            <td style="font-size:0.8rem; color:var(--text-muted);">${dateStr}</td>
-                            <td><strong style="color:var(--text-main);">${t.route_id || 'N/A'}</strong></td>
+                            <td><strong style="font-size:0.82rem; color:var(--primary); font-family:monospace;">${_escHtml(t.ticket_id)}</strong></td>
+                            <td style="font-size:0.8rem; color:var(--text-muted);">${_escHtml(dateStr)}</td>
+                            <td><strong style="color:var(--text-main);">${_escHtml(t.route_id || 'N/A')}</strong></td>
                             <td>
-                                <div><strong>${t.passenger_name || 'Commuter'}</strong></div>
-                                <div style="font-size:0.78rem; color:var(--text-muted);">${t.passenger_phone || 'No phone'}</div>
+                                <div><strong>${_escHtml(t.passenger_name || 'Commuter')}</strong></div>
+                                <div style="font-size:0.78rem; color:var(--text-muted);">${_escHtml(t.passenger_phone || 'No phone')}</div>
                             </td>
-                            <td style="font-size:0.88rem;">${t.from_stop} <i class="fas fa-arrow-right" style="font-size:0.75rem; color:var(--primary);"></i> ${t.to_stop}</td>
-                            <td><span class="badge" style="background:#f1f5f9; color:#475569; font-weight:700;">${t.seats}</span></td>
+                            <td style="font-size:0.88rem;">${_escHtml(t.from_stop)} <i class="fas fa-arrow-right" style="font-size:0.75rem; color:var(--primary);"></i> ${_escHtml(t.to_stop)}</td>
+                            <td><span class="badge" style="background:#f1f5f9; color:#475569; font-weight:700;">${_escHtml(t.seats)}</span></td>
                             <td><strong style="color:var(--success); font-size:0.92rem;">₹${fareVal.toFixed(2)}</strong></td>
-                            <td><span class="badge" style="background:${isPass ? '#e0aaff' : '#e2e8f0'}; color:${isPass ? '#5a189a' : '#334155'}; font-weight:700;">${t.promo_code || 'Standard'}</span></td>
-                            <td><span class="badge badge-active" style="background:${isPass ? '#fef08a' : '#dcfce7'}; color:${isPass ? '#854d0e' : '#166534'};">${t.status || 'Valid'}</span></td>
+                            <td><span class="badge" style="background:${isPass ? '#e0aaff' : '#e2e8f0'}; color:${isPass ? '#5a189a' : '#334155'}; font-weight:700;">${_escHtml(t.promo_code || 'Standard')}</span></td>
+                            <td><span class="badge badge-active" style="background:${isPass ? '#fef08a' : '#dcfce7'}; color:${isPass ? '#854d0e' : '#166534'};">${_escHtml(t.status || 'Valid')}</span></td>
                         </tr>
                     `;
                 }).join('');
@@ -5239,7 +5473,7 @@
 
     <!-- Digital QR Boarding Pass Ticket Modal -->
     <div id="modal-ticket-view" class="modal" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.7); z-index:9500; align-items:center; justify-content:center; backdrop-filter:blur(5px);">
-        <div class="modal-content card" id="printable-ticket-card" style="max-width:420px; width:90%; border-radius:24px; padding:0; overflow:hidden; box-shadow:0 25px 60px rgba(0,0,0,0.3);">
+        <div class="modal-content card" id="printable-pass-card" style="max-width:420px; width:90%; border-radius:24px; padding:0; overflow:hidden; box-shadow:0 25px 60px rgba(0,0,0,0.3);">
             <div class="ticket-header-banner" style="padding:20px; text-align:center; position:relative;">
                 <button class="close-btn" onclick="closeModal('modal-ticket-view')" style="position:absolute; right:15px; top:15px; color:white;">&times;</button>
                 <div style="font-size:0.8rem; letter-spacing:1px; text-transform:uppercase; opacity:0.9;">TNSTC Tirunelveli Division</div>
@@ -5262,9 +5496,9 @@
                     <div><span style="color:var(--text-muted); font-size:0.75rem;">FARE PAID</span><br><strong id="t-fare" style="color:var(--primary);">₹25.00</strong></div>
                 </div>
 
-                <div style="margin-top:20px; display:flex; gap:10px;">
-                    <button class="btn btn-full btn-primary" onclick="window.print()"><i class="fas fa-print"></i> Print / Save PDF</button>
-                    <button class="btn btn-full btn-outline" onclick="closeModal('modal-ticket-view')">Close</button>
+                <div class="no-print" style="margin-top:20px; display:flex; gap:10px;">
+                    <button type="button" class="btn btn-full btn-primary" onclick="printTravelPassCard()"><i class="fas fa-print"></i> Print / Save PDF</button>
+                    <button type="button" class="btn btn-full btn-outline" onclick="closeModal('modal-ticket-view')">Close</button>
                 </div>
             </div>
         </div>
